@@ -20,3 +20,12 @@ node_modules/
 
 # TypeScript build output
 */scripts/dist/
+
+# Downloaded chat media (download-media writes to the current folder by default):
+# never part of this public repository
+*/scripts/*-media/
+*.ogg
+*.oga
+*.opus
+*.m4a
+*.mp4

@@ -444,25 +444,19 @@ Check `config.local.md` for any personal integration preferences (e.g., a drafti
 
 ## Safety Guidelines
 
-### Sending Safety
-1. **DEFAULT TO SELF** - Use self-chat when neither the user nor an authorized workflow identifies an external recipient
-2. **REUSE EXISTING AUTHORIZATION** - Follow Rule 2 before asking again: an applicable prior approval, approved sending template, or authorized workflow can cover a send; apply the full-audience rules for groups and batches
-3. **NEVER ASSUME RECIPIENTS** - If unclear, ask before sending
-
 ### Credential Security
-4. **NEVER read .env files** - Use scripts that load credentials via dotenv
-5. **NEVER echo/print secrets** - No `echo $TOKEN`, `printf`, or debug output
-6. **NEVER expose in conversation** - Don't display API keys, tokens, instance IDs
+1. **NEVER read .env files** - Use scripts that load credentials via dotenv
+2. **NEVER echo/print secrets** - No `echo $TOKEN`, `printf`, or debug output
+3. **NEVER expose in conversation** - Don't display API keys, tokens, instance IDs
 
 ### Technical Safety
-7. **Always use --dry-run first** when testing new recipients or bulk sends
-8. **Rate limiting is built-in** (500ms between messages in broadcast mode)
-9. **Max 200 messages/day** recommended per number for bulk operations
+4. **Always use --dry-run first** when testing new recipients or bulk sends
+5. **Rate limiting is built-in** (500ms between messages in broadcast mode)
+6. **Max 200 messages/day** recommended per number for bulk operations
 
 ### Broadcast Safety (--dm-all)
-10. **TWO-STEP APPROVAL** - Apply Rule 2 to the full audience of `--dm-all` broadcasts
-11. **Always preview recipient count** before broadcasting
-12. **Suggest sending to self first** to verify message content
+7. **Always preview recipient count** before broadcasting
+8. **Suggest sending to self first** to verify message content
 
 ---
 
