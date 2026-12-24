@@ -283,6 +283,7 @@ download-media.ts --chat "972501234567" -o ./output
 - `--self` - Download from your own chat
 - `-o, --output DIR` - Output directory (default: current dir)
 - `--count <N>` - Number of messages to scan (default: 100)
+- `--since <ISO>` / `--until <ISO>` - Include messages within these timestamps. Date-only values mean midnight UTC.
 - `--types <TYPES>` - Comma-separated: video,audio,image (default: all three)
 - `--dry-run` - List media without downloading
 
@@ -294,11 +295,16 @@ download-media.ts --chat "972501234567" --dry-run
 # Download only videos
 download-media.ts --chat "972501234567" --types video -o ./videos
 
+# Download images from a known date range
+download-media.ts --chat "972501234567" --types image --since "2026-08-15T00:00:00+03:00" --until "2026-08-15T23:59:59+03:00" -o ./photos
+
 # Download from a group
 download-media.ts --group "120363xxx@g.us" -o ./group-media
 ```
 
 **Output:** Files named `{timestamp}_{sent|recv}_{type}_{id}.{ext}` + a `manifest.json` with metadata. Skips files that already exist.
+
+Older messages may still have thumbnails after the full-size files become unavailable. The downloader checks the direct transfer against WhatsApp's checksum when available and tries WAHA media recovery if the direct download fails. Use the manifest to confirm which files were saved. If full-size recovery fails and the thumbnail cannot answer the request, ask the user to attach the original or forward it to their self-chat.
 
 ---
 

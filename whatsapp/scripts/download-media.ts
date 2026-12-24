@@ -11,6 +11,8 @@ interface Args {
   types: string[];
   dryRun: boolean;
   useSelf: boolean;
+  since?: number;
+  until?: number;
 }
 
 const MEDIA_HKDF_INFO: Record<string, string> = {
@@ -57,6 +59,12 @@ function parseArgs(): Args {
       case "--count":
         result.count = parseInt(args[++i], 10);
         break;
+      case "--since":
+        result.since = parseDate(args[++i], "--since");
+        break;
+      case "--until":
+        result.until = parseDate(args[++i], "--until");
+        break;
       case "--types":
         result.types = args[++i].split(",").map((t) => (t.includes("Message") ? t : t + "Message"));
         break;
@@ -65,7 +73,16 @@ function parseArgs(): Args {
         break;
     }
   }
+  if (result.since !== undefined && result.until !== undefined && result.since > result.until) {
+    throw new Error("--since must be earlier than or equal to --until");
+  }
   return result;
+}
+
+function parseDate(value: string, option: string): number {
+  const milliseconds = Date.parse(value);
+  if (!Number.isFinite(milliseconds)) throw new Error(`${option} requires an ISO date or timestamp`);
+  return Math.floor(milliseconds / 1000);
 }
 
 function decryptMedia(encData: Buffer, mediaKeyBase64: string, mediaType: string): Buffer {
@@ -105,16 +122,74 @@ function formatTimestamp(ts: number): string {
 async function downloadWithRetry(url: string, retries = 3): Promise<Buffer> {
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
-      const resp = await fetch(url);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const resp = await fetch(url, { signal: AbortSignal.timeout(15000) });
+      if (!resp.ok) {
+        if ([403, 404, 410].includes(resp.status)) throw new MediaUnavailableError(`WhatsApp HTTP ${resp.status}`);
+        throw new Error(`WhatsApp HTTP ${resp.status}`);
+      }
       return Buffer.from(await resp.arrayBuffer());
     } catch (e: any) {
-      if (attempt === retries) throw e;
-      console.error(`  Retry ${attempt}/${retries}: ${e.message}`);
+      if (e instanceof MediaUnavailableError || attempt === retries) throw e;
+      console.error(`  Retrying the direct download (${attempt}/${retries - 1})`);
       await new Promise((r) => setTimeout(r, 1000 * attempt));
     }
   }
   throw new Error("unreachable");
+}
+
+class MediaUnavailableError extends Error {}
+
+type Checksum = string | number[] | { data: string | number[] };
+
+function verifyDownload(bytes: Buffer, checksum: Checksum | undefined, description: string): void {
+  const expected = checksum && typeof checksum === "object" && "data" in checksum ? checksum.data : checksum;
+  if (!expected) return;
+  const expectedDigest = typeof expected === "string" ? Buffer.from(expected, "base64") : Buffer.from(expected);
+  if (expectedDigest.length !== 32 || !crypto.createHash("sha256").update(bytes).digest().equals(expectedDigest)) {
+    throw new MediaUnavailableError(`${description} did not match the stored file checksum`);
+  }
+}
+
+async function recoverMedia(apiUrl: string, messagesUrl: string, id: string, mimetype: string): Promise<Buffer> {
+  const query = new URLSearchParams({ downloadMedia: "true" });
+  if (mimetype) query.set("downloadMediaMimetypes", mimetype.split(";")[0]);
+  const response = await fetch(`${messagesUrl}/${encodeURIComponent(id)}?${query}`, {
+    headers: wahaHeaders(),
+    redirect: "error",
+    signal: AbortSignal.timeout(25000),
+  });
+  if (!response.ok) throw new MediaUnavailableError(`WAHA lookup returned HTTP ${response.status}`);
+  const { media } = await response.json() as { media?: { url?: string; error?: { output?: { statusCode?: number } } } };
+  if (!media?.url) {
+    const errorCode = media?.error?.output?.statusCode;
+    const suffix = typeof errorCode === "number" ? ` (HTTP ${errorCode})` : "";
+    throw new MediaUnavailableError(`WAHA could not recover the full file${suffix}`);
+  }
+
+  const apiOrigin = new URL(apiUrl).origin;
+  let mediaUrl = new URL(media.url, apiUrl);
+  const isLocalUrl = ["localhost", "127.0.0.1", "[::1]"].includes(mediaUrl.hostname);
+  if (isLocalUrl && mediaUrl.pathname.startsWith("/api/files/")) {
+    mediaUrl = new URL(mediaUrl.pathname + mediaUrl.search, apiOrigin);
+  }
+  const onServer = mediaUrl.origin === apiOrigin;
+  if (!onServer && mediaUrl.protocol !== "https:") {
+    throw new MediaUnavailableError("WAHA returned an unsupported media URL");
+  }
+  const file = await fetch(mediaUrl, {
+    headers: onServer ? wahaHeaders() : undefined,
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!file.ok) throw new MediaUnavailableError(`WAHA file download returned HTTP ${file.status}`);
+  return Buffer.from(await file.arrayBuffer());
+}
+
+function downloadReason(error: unknown): string {
+  if (error instanceof MediaUnavailableError) return error.message;
+  if (error instanceof Error && /^WhatsApp HTTP \d{3}$/.test(error.message)) return error.message;
+  if (error instanceof Error && error.name === "TimeoutError") return "download timed out";
+  return "download or decoding failed";
 }
 
 async function main() {
@@ -135,6 +210,8 @@ async function main() {
     console.error("  --self            Download from your own chat");
     console.error("  -o, --output DIR  Output directory (default: current dir)");
     console.error("  --count <N>       Number of messages to scan (default: 100)");
+    console.error("  --since <ISO>     Include messages from this timestamp");
+    console.error("  --until <ISO>     Include messages through this timestamp");
     console.error("  --types <TYPES>   Comma-separated media types (default: video,audio,image)");
     console.error("  --dry-run         List media without downloading");
     process.exit(1);
@@ -158,13 +235,19 @@ async function main() {
 
   // Fetch messages
   const { apiUrl, session } = getWahaConfig();
-  const url = `${apiUrl}/api/${session}/chats/${chatId}/messages?limit=${args.count}&downloadMedia=false`;
+  const messagesUrl = `${apiUrl}/api/${encodeURIComponent(session)}/chats/${encodeURIComponent(chatId)}/messages`;
+  const query = new URLSearchParams({ limit: String(args.count), downloadMedia: "false" });
+  if (args.since !== undefined) query.set("filter.timestamp.gte", String(args.since));
+  if (args.until !== undefined) query.set("filter.timestamp.lte", String(args.until));
   console.error(`Fetching up to ${args.count} messages from ${chatId}...`);
 
-  const resp = await fetch(url, { headers: wahaHeaders() });
+  const resp = await fetch(`${messagesUrl}?${query}`, {
+    headers: wahaHeaders(),
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+  });
   if (!resp.ok) {
-    const text = await resp.text();
-    throw new Error(`API error ${resp.status}: ${text}`);
+    throw new Error(`WhatsApp message lookup returned HTTP ${resp.status}`);
   }
   const messages = (await resp.json()) as any[];
 
@@ -182,7 +265,7 @@ async function main() {
     const msgContent = msg._data?.message || {};
     for (const mediaType of args.types) {
       const mediaData = msgContent[mediaType];
-      if (mediaData && mediaData.url && mediaData.mediaKey) {
+      if (mediaData) {
         mediaMessages.push({
           id: msg.id,
           timestamp: msg.timestamp || msg._data?.messageTimestamp,
@@ -243,22 +326,36 @@ async function main() {
     try {
       process.stdout.write(`↓ ${filename}...`);
 
-      // Download encrypted data
-      const encData = await downloadWithRetry(mediaData.url);
-
-      // Decrypt
-      const mediaKeyBase64 = mediaData.mediaKey.data || mediaData.mediaKey;
-      const decrypted = decryptMedia(encData, mediaKeyBase64, mediaType);
+      let data: Buffer;
+      try {
+        if (!mediaData.url || !mediaData.mediaKey) {
+          throw new MediaUnavailableError("the message has no direct download");
+        }
+        const encrypted = await downloadWithRetry(mediaData.url);
+        verifyDownload(encrypted, mediaData.fileEncSha256, "the direct download");
+        const mediaKeyBase64 = mediaData.mediaKey.data || mediaData.mediaKey;
+        data = decryptMedia(encrypted, mediaKeyBase64, mediaType);
+      } catch (error) {
+        const reason = downloadReason(error);
+        try {
+          data = await recoverMedia(apiUrl, messagesUrl, media.id, mimetype);
+          verifyDownload(data, mediaData.fileSha256, "the recovered file");
+        } catch (recoveryError) {
+          console.log(` ✗ ${reason}; ${downloadReason(recoveryError)}`);
+          failed++;
+          continue;
+        }
+      }
 
       // Save
-      fs.writeFileSync(outPath, decrypted);
-      const sizeMB = (decrypted.length / 1024 / 1024).toFixed(1);
+      fs.writeFileSync(outPath, data);
+      const sizeMB = (data.length / 1024 / 1024).toFixed(1);
       console.log(` ✓ ${sizeMB}MB`);
 
       results.push({ file: filename, type: typeName, duration: seconds, timestamp: media.timestamp });
       downloaded++;
-    } catch (e: any) {
-      console.log(` ✗ ${e.message}`);
+    } catch {
+      console.log(" ✗ could not save the downloaded file");
       failed++;
     }
   }
