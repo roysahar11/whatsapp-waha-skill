@@ -126,6 +126,18 @@ Examples in this skill show only `<script.ts> [args...]`; always expand them to 
 
 ## Sending Messages
 
+### Formatting guide for passwords and email addresses
+
+When authorized to share a password or email address, send each value in its own
+standalone WhatsApp message so the recipient can copy it directly. If sharing
+both, send two messages, one for the email address and one for the password.
+
+- Use the exact value as the entire message. Preserve every character and add
+  no spaces, line breaks, punctuation, quotes, or formatting.
+- Put any labels, links, explanations, or required AI disclosure in a separate
+  message. A separate line in the same message still gets copied.
+- Follow Rule 4. Keep passwords out of command arguments, previews, and logs.
+
 ### Send Text Message
 
 ```bash
